@@ -161,7 +161,8 @@ Public Class RenderPDF
 
             InitializeNewPage()
 
-            Dim regex As New Regex("[^\x20-\x7E\x0C\x0D\u00A0]", RegexOptions.Compiled)
+            ' Keep ¢ © ¬ (U+00A2/A9/AC) so the Hercules fix-ups survive on MVS 3.8j
+            Dim regex As New Regex("[^\x20-\x7E\x0C\x0D\u00A0\u00A2\u00A9\u00AC]", RegexOptions.Compiled)
             Dim mperegex As New Regex("[^\x20-\x7E\x0C]", RegexOptions.Compiled)
             If outList.Count > 0 AndAlso outList(0).Trim = "" Then
                 outList.RemoveAt(0)
@@ -169,6 +170,11 @@ Public Class RenderPDF
 
             For Each line As String In outList
                 Try
+                    ' Hercules default-codepage fix-ups: box drawing -> '*', ¦ -> |, ^ -> ¬, etc. (before any filtering)
+                    If OS = OSType.OS_VM370 OrElse OS = OSType.OS_VMSP OrElse OS = OSType.OS_ZVM73 OrElse OS = OSType.OS_MVS38J Then
+                        line = NormalizeHerculesDefault(line)
+                    End If
+
                     If ((OS <> OSType.OS_RSTS) And (OS <> OSType.OS_MPE) And (OS <> OSType.OS_VM370)) Then
                         'RenderLogger($"REGEX CHANGING: {line}")
                         line = regex.Replace(line, String.Empty)
@@ -298,6 +304,70 @@ Public Class RenderPDF
         }
         gfx.DrawPolygon(linePen, dia)
     End Sub
+
+    ' ---------------------------------------------------------------------------------
+    ' Hercules "default" codepage clean-up (VM/370, VM/SP, z/VM, MVS 3.8j).
+    '
+    ' Hercules' built-in EBCDIC->ASCII table is close to cp037 -> ISO-8859-1, but a few
+    ' mainframe characters land on surprising bytes. The character fix-ups below mirror
+    ' the ones virtual1403 applies in its scanner (scanner.go emitLine):
+    '   0x5E '^' -> '¬'   (EBCDIC X'5F' not-sign)
+    '   0xD6 'Ö' -> '¢'   (cent sign)
+    '   0x9B     -> '^'   (circumflex)
+    '   0x9F     -> '©'
+    '   0xD7 '×' -> box horizontal (virtual1403 prints it as '|')
+    '
+    ' IBM print-train box drawing (e.g. Waterloo SCRIPT tables) arrives as:
+    '   X'AC' -> Ð (top-left)    X'BC' -> ¯ (top-right)
+    '   X'AB' -> ¿ (bottom-left) X'BB' -> ¨ (bottom-right; ']' in strict cp037)
+    '   X'BF' -> × (horizontal)  X'4F' -> | (junction)  X'6A' -> ¦ (vertical)
+    ' Junctions (┬ ├ ┼ ┤ ┴) are formed by overprinting (CR-separated segments), so the
+    ' whole physical line, including its overprint segments, is evaluated together.
+    ' ---------------------------------------------------------------------------------
+    Private Shared ReadOnly BoxRuleMarkers As Char() = {
+        ChrW(&HD0), ChrW(&HAF), ChrW(&HBF), ChrW(&HA8), ChrW(&HD7)}          ' Ð ¯ ¿ ¨ ×
+    Private Shared ReadOnly BoxRuleChars As Char() = {
+        ChrW(&HD0), ChrW(&HAF), ChrW(&HBF), ChrW(&HA8), ChrW(&HD7),          ' Ð ¯ ¿ ¨ ×
+        "|"c, ChrW(&HA6), "]"c}                                              ' | ¦ ]
+
+    ''' <summary>
+    ''' Converts a line received through Hercules' default codepage into printer-like text.
+    ''' 1. Box rules: a physical line (with its CR overprint segments) containing a box
+    '''    corner or horizontal becomes a rule of '*' (every box character -> '*').
+    ''' 2. Elsewhere the broken bar '¦' (X'6A') becomes '|', as a 1403/3211 print train
+    '''    printed it.
+    ''' 3. virtual1403-compatible character fix-ups: '^'->'¬', 'Ö'->'¢', 0x9B->'^', 0x9F->'©'.
+    ''' </summary>
+    Public Shared Function NormalizeHerculesDefault(line As String) As String
+        If String.IsNullOrEmpty(line) Then Return line
+
+        Dim isBoxRule As Boolean = line.IndexOfAny(BoxRuleMarkers) >= 0
+        Dim sb As New System.Text.StringBuilder(line.Length)
+
+        For Each c As Char In line
+            Dim code As Integer = AscW(c)
+
+            If code = &HFF Then Continue For         ' VM emits 0xFF when initializing the printer after IPL
+
+            If isBoxRule AndAlso (Array.IndexOf(BoxRuleChars, c) >= 0 OrElse code >= &H80) Then
+                ' Any other high byte on a rule line is also a box piece whose exact
+                ' Latin-1 value depends on the Hercules build, so treat it the same way.
+                sb.Append("*"c)
+                Continue For
+            End If
+
+            Select Case code
+                Case &HA6 : sb.Append("|"c)          ' ¦ -> |
+                Case &H5E : sb.Append(ChrW(&HAC))    ' ^ -> ¬
+                Case &HD6 : sb.Append(ChrW(&HA2))    ' Ö -> ¢
+                Case &H9B : sb.Append("^"c)          ' -> ^
+                Case &H9F : sb.Append(ChrW(&HA9))    ' -> ©
+                Case Else : sb.Append(c)
+            End Select
+        Next
+
+        Return sb.ToString()
+    End Function
 
     Private Sub RenderLogger(txt As String)
         txt = txt.Replace(Chr(13), "<CR>")

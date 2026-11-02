@@ -359,7 +359,11 @@ Public Class Devs
                         End If
                         Exit While
                     End If
-                    dataBuilder.Append(Encoding.UTF8.GetString(buffer, 0, recd))
+                    ' Printer streams are single-byte (Hercules translates EBCDIC to ISO-8859-1).
+                    ' Latin-1 maps every byte 1:1 to U+0000-U+00FF, so high bytes such as 0xA6 (¦)
+                    ' survive intact and a character can never be split across two reads.
+                    ' UTF-8 decoding turned every byte >= 0x80 into U+FFFD (rendered as tofu).
+                    dataBuilder.Append(Encoding.Latin1.GetString(buffer, 0, recd))
                     lastReceivedTime = DateTime.Now
                     lastProbeTime = DateTime.Now  ' Data proves connection is alive; reset probe timer
                 End If

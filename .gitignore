@@ -12,3 +12,6 @@ AOT-Test-Windows/
 /LOGIC_FLOW_ANALYSIS.md
 *.txt
 *.lic
+
+# Third-party source (virtual1403 by its original author) - reference only, do not commit
+virtual1403-github/
