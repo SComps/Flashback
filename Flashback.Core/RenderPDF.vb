@@ -187,7 +187,7 @@ Public Class RenderPDF
                         InitializeNewPage()
                     End If
 
-                    If (currentLine >= linesPerPage) Then
+                    If (currentLine >= linesPerPage) OrElse (y + lineHeight > page.Height.Point) Then
                         InitializeNewPage()
                     End If
 
